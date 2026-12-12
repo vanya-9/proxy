@@ -1,5 +1,6 @@
 #include "http.h"
 #include "statuscode.h"
+#include "cache.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -103,6 +104,12 @@ int connect_origin(struct HttpTarget *target){
 }
 
 void forward_request(int client, struct HttpTarget *target){
+    struct CacheEntry *entry = cache_find(target);
+    if (entry != NULL) {
+        send_all(client, entry->data, entry->size);
+        return;
+    }
+
     int origin = connect_origin(target);
     if (origin < 0) {
         send_reply(client, BAD_GATEWAY, "Bad Gateway", "Could not connect to origin\n");
@@ -123,6 +130,8 @@ void forward_request(int client, struct HttpTarget *target){
     }
 
     char buffer[4096];
+    struct CacheEntry response = {.target = *target};
+    bool save = true;
     bool started = false;
     ssize_t count;
 
@@ -131,9 +140,22 @@ void forward_request(int client, struct HttpTarget *target){
         if (!send_all(client, buffer, count)) {
             break;
         }
+
+        if (save && !cache_append(&response, buffer, count)) {
+            free(response.data);
+            response.data = NULL;
+            save = false;
+        }
     }
 
     close(origin);
+
+    if (count == 0 && started && save) {
+        cache_store(&response);
+        return;
+    }
+
+    free(response.data);
 
     if (!started) {
         send_reply(client, BAD_GATEWAY, "Bad Gateway", "Origin sent no response\n");
