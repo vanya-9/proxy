@@ -126,7 +126,7 @@ bool parse_target(const char *url, struct HttpTarget *target){
 
 // парсим "GET http://example.com:8080/index.html HTTP/1.0\r\n"
 //                       "Host: example.com:8080\r\n"
- //                      "\r\n";
+//                      "\r\n";
 int http_parse_request(char *buffer, struct HttpTarget *target){
     char *end = strstr(buffer, "\r\n");
     if (!end) {

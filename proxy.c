@@ -3,6 +3,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <netdb.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,6 +69,76 @@ void send_reply(int fd, int status, const char *reason, const char *body){
 
 }
 
+int connect_origin(struct HttpTarget *target){
+    char port[6];
+    snprintf(port, sizeof(port), "%d", target->port);
+
+    struct addrinfo hints = {
+        .ai_family = AF_INET,
+        .ai_socktype = SOCK_STREAM,
+    };
+
+    struct addrinfo *addresses;
+    if (getaddrinfo(target->host, port, &hints, &addresses) != 0) {
+        return -1;
+    }
+
+    int fd = -1;
+    for (struct addrinfo *addr = addresses; addr != NULL; addr = addr->ai_next) {
+        fd = socket(addr->ai_family, addr->ai_socktype, addr->ai_protocol);
+        if (fd < 0) {
+            continue;
+        }
+
+        if (connect(fd, addr->ai_addr, addr->ai_addrlen) == 0) {
+            break;
+        }
+
+        close(fd);
+        fd = -1;
+    }
+
+    freeaddrinfo(addresses);
+    return fd;
+}
+
+void forward_request(int client, struct HttpTarget *target){
+    int origin = connect_origin(target);
+    if (origin < 0) {
+        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Could not connect to origin\n");
+        return;
+    }
+
+    char request[HTTP_HEAD_LIMIT + HOST_LIMIT + 64];
+    int length = snprintf(request, sizeof(request),
+                          "GET %s HTTP/1.0\r\n"
+                          "Host: %s:%d\r\n"
+                          "Connection: close\r\n\r\n",
+                          target->path, target->host, target->port);
+
+    if (length <= 0 || !send_all(origin, request, length)) {
+        close(origin);
+        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Could not send request to origin\n");
+        return;
+    }
+
+    char buffer[4096];
+    bool started = false;
+    ssize_t count;
+
+    while ((count = recv(origin, buffer, sizeof(buffer), 0)) > 0) {
+        started = true;
+        if (!send_all(client, buffer, count)) {
+            break;
+        }
+    }
+
+    close(origin);
+
+    if (!started) {
+        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Origin sent no response\n");
+    }
+}
 
 void send_parsed_reply(int fd, char *head){
     struct HttpTarget target;
@@ -81,13 +152,7 @@ void send_parsed_reply(int fd, char *head){
         return;
     }
 
-    char body_reply[sizeof(target.host) + sizeof(target.path) + 32];
-    int length = snprintf(body_reply, sizeof(body_reply), "host=%s\nport=%d\npath=%s\n",
-                          target.host, target.port, target.path);
-
-    if (length > 0) {
-        send_reply(fd, STATUS_OK, "OK", body_reply);
-    }
+    forward_request(fd, &target);
 }
 
 void serve_request(int fd){

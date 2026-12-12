@@ -5,6 +5,7 @@
 #define REQUEST_HEADER_LARGE 431
 
 #define NOT_IMPLEMENTED 501
+#define BAD_GATEWAY 502
 
 #define STATUS_OK 200
 #endif
