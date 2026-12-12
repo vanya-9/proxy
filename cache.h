@@ -10,6 +10,7 @@ struct CacheEntry {
     char *data;
     size_t size;
     size_t capacity;
+    struct CacheEntry *next;
 };
 
 struct CacheEntry *cache_find(struct HttpTarget *target);

@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct CacheEntry cached;
+struct CacheEntry *cache_head;
 
 bool same_target(const struct HttpTarget *a, const struct HttpTarget *b){
     return a->port == b->port &&
@@ -13,16 +13,25 @@ bool same_target(const struct HttpTarget *a, const struct HttpTarget *b){
 }
 
 struct CacheEntry *cache_find(struct HttpTarget *target){
-    if (cached.data != NULL && same_target(&cached.target, target)) {
-        return &cached;
+    for (struct CacheEntry *entry = cache_head; entry != NULL; entry = entry->next) {
+        if (same_target(&entry->target, target)) {
+            return entry;
+        }
     }
 
     return NULL;
 }
 
 void cache_store(struct CacheEntry *response){
-    free(cached.data);
-    cached = *response;
+    struct CacheEntry *entry = malloc(sizeof(*entry));
+    if (entry == NULL) {
+        free(response->data);
+        return;
+    }
+
+    *entry = *response;
+    entry->next = cache_head;
+    cache_head = entry;
 }
 
 bool cache_append(struct CacheEntry *entry, char *part, size_t length){
