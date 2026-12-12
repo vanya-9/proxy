@@ -72,7 +72,7 @@ int http_port(const char *text, size_t length){
 }
 
 //Заполняем HttpTarget
-bool parse_target(const char *url, struct HttpTarget *target){
+bool parse_target(char *url, struct HttpTarget *target){
     if (strncasecmp(url, "http://", 7) != 0) {
         return false;
     }
