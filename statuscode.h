@@ -1,0 +1,10 @@
+#ifndef STATUSCODE_H
+#define STATUSCODE_H
+
+#define BAD_REQUEST 400
+#define REQUEST_HEADER_LARGE 431
+
+#define NOT_IMPLEMENTED 501
+
+#define STATUS_OK 200
+#endif
