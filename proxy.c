@@ -11,10 +11,13 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <pthread.h>
 
 #define LISTEN_BACKLOG 16
 
 int PROXY_PORT;
+
+extern pthread_mutex_t cache_lock;
 
 int listen_on(void){
     int fd = socket(AF_INET, SOCK_STREAM, 0); //IPV4, TCP, автоматический выбор протокола TCP.
@@ -68,6 +71,16 @@ void send_reply(int fd, int status, const char *reason, const char *body){
         send_all(fd, body, body_length);
     }
 
+}
+
+bool start_thread(void *(*routine)(void *), void *argument){
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, routine, argument) != 0) {
+        return false;
+    }
+
+    pthread_detach(thread);
+    return true;
 }
 
 int connect_origin(struct HttpTarget *target){
@@ -191,7 +204,21 @@ void serve_request(int fd){
     send_parsed_reply(fd, head);
 }
 
+void *handle_client(void *argument){
+    int client = *(int *)argument;
+    free(argument);
+
+    serve_request(client);
+    close(client);
+    return NULL;
+}
+
 int main(void){
+
+    if (pthread_mutex_init(&cache_lock, NULL) != 0) {
+        fprintf(stderr, "Could not initialize cache mutex\n");
+        return EXIT_FAILURE;
+    }
 
     printf("Enter port\n");
 
@@ -221,7 +248,19 @@ int main(void){
             close(listener);
             return EXIT_FAILURE;
         }
-        serve_request(client);
-        close(client);
+
+        int *argument = malloc(sizeof(*argument));
+        if (argument == NULL) {
+            close(client);
+            continue;
+        }
+
+        *argument = client;
+        if (!start_thread(handle_client, argument)) {
+            free(argument);
+            close(client);
+        }
     }
 }
+
+

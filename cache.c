@@ -3,8 +3,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 
 struct CacheEntry *cache_head;
+pthread_mutex_t cache_lock;
 
 bool same_target(const struct HttpTarget *a, const struct HttpTarget *b){
     return a->port == b->port &&
@@ -13,12 +15,16 @@ bool same_target(const struct HttpTarget *a, const struct HttpTarget *b){
 }
 
 struct CacheEntry *cache_find(struct HttpTarget *target){
+    pthread_mutex_lock(&cache_lock);
+
     for (struct CacheEntry *entry = cache_head; entry != NULL; entry = entry->next) {
         if (same_target(&entry->target, target)) {
+            pthread_mutex_unlock(&cache_lock);
             return entry;
         }
     }
 
+    pthread_mutex_unlock(&cache_lock);
     return NULL;
 }
 
@@ -30,8 +36,10 @@ void cache_store(struct CacheEntry *response){
     }
 
     *entry = *response;
+    pthread_mutex_lock(&cache_lock);
     entry->next = cache_head;
     cache_head = entry;
+    pthread_mutex_unlock(&cache_lock);
 }
 
 bool cache_append(struct CacheEntry *entry, char *part, size_t length){
