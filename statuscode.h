@@ -6,6 +6,6 @@
 
 #define NOT_IMPLEMENTED 501
 #define BAD_GATEWAY 502
+#define SERVICE_UNAVAILABLE 503
 
-#define STATUS_OK 200
 #endif

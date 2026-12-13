@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <pthread.h>
 
 #define LISTEN_BACKLOG 16
 
@@ -70,6 +71,16 @@ void send_reply(int fd, int status, const char *reason, const char *body){
 
 }
 
+bool start_thread(void *(*routine)(void *), void *argument){
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, routine, argument) != 0) {
+        return false;
+    }
+
+    pthread_detach(thread);
+    return true;
+}
+
 int connect_origin(struct HttpTarget *target){
     char port[6];
     snprintf(port, sizeof(port), "%d", target->port);
@@ -103,17 +114,11 @@ int connect_origin(struct HttpTarget *target){
     return fd;
 }
 
-void forward_request(int client, struct HttpTarget *target){
-    struct CacheEntry *entry = cache_find(target);
-    if (entry != NULL) {
-        send_all(client, entry->data, entry->size);
-        return;
-    }
-
+bool download_response(struct CacheEntry *entry){
+    struct HttpTarget *target = &entry->target;
     int origin = connect_origin(target);
     if (origin < 0) {
-        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Could not connect to origin\n");
-        return;
+        return false;
     }
 
     char request[HTTP_HEAD_LIMIT + HOST_LIMIT + 64];
@@ -125,43 +130,68 @@ void forward_request(int client, struct HttpTarget *target){
 
     if (length <= 0 || !send_all(origin, request, length)) {
         close(origin);
-        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Could not send request to origin\n");
-        return;
+        return false;
     }
 
     char buffer[4096];
-    struct CacheEntry response = {.target = *target};
-    bool save = true;
-    bool started = false;
+    bool received = false;
     ssize_t count;
 
     while ((count = recv(origin, buffer, sizeof(buffer), 0)) > 0) {
-        started = true;
-        if (!send_all(client, buffer, count)) {
+        if (!cache_append(entry, buffer, count)) {
             break;
         }
-
-        if (save && !cache_append(&response, buffer, count)) {
-            free(response.data);
-            response.data = NULL;
-            save = false;
-        }
+        received = true;
     }
 
     close(origin);
+    return count == 0 && received;
+}
 
-    if (count == 0 && started && save) {
-        cache_store(&response);
+void *load_response(void *argument){
+    struct CacheEntry *entry = argument;
+    bool success = download_response(entry);
+
+    cache_finish(entry, success);
+    cache_release(entry);
+    return NULL;
+}
+
+void forward_request(int client, struct HttpTarget *target){
+    bool created_now;
+    struct CacheEntry *entry = cache_acquire(target, &created_now);
+    if (entry == NULL) {
+        send_reply(client, SERVICE_UNAVAILABLE, "Service Unavailable",
+                   "Could not allocate cache entry\n");
         return;
     }
 
-    free(response.data);
+    if (created_now) {
+        bool started = start_thread(load_response, entry);
 
-    if (!started) {
-        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Origin sent no response\n");
+        if (!started) {
+            cache_finish(entry, false);
+            cache_release(entry);
+        }
     }
-}
 
+    char buffer[4096];
+    size_t sent = 0;
+    ssize_t count;
+
+    while ((count = cache_read(entry, sent, buffer, sizeof(buffer))) > 0) {
+        if (!send_all(client, buffer, count)) {
+            break;
+        }
+        sent += count;
+    }
+
+    if (count < 0 && sent == 0) {
+        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Could not load origin response\n");
+    }
+
+    cache_release(entry);
+}
 void send_parsed_reply(int fd, char *head){
     struct HttpTarget target;
     int status = http_parse_request(head, &target);
@@ -191,7 +221,21 @@ void serve_request(int fd){
     send_parsed_reply(fd, head);
 }
 
+void *handle_client(void *argument){
+    int client = *(int *)argument;
+    free(argument);
+
+    serve_request(client);
+    close(client);
+    return NULL;
+}
+
 int main(void){
+
+    if (cache_init() != 0) {
+        fprintf(stderr, "Could not initialize cache\n");
+        return EXIT_FAILURE;
+    }
 
     printf("Enter port\n");
 
@@ -221,7 +265,19 @@ int main(void){
             close(listener);
             return EXIT_FAILURE;
         }
-        serve_request(client);
-        close(client);
+
+        int *argument = malloc(sizeof(*argument));
+        if (argument == NULL) {
+            close(client);
+            continue;
+        }
+
+        *argument = client;
+        if (!start_thread(handle_client, argument)) {
+            free(argument);
+            close(client);
+        }
     }
 }
+
+
