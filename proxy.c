@@ -17,8 +17,6 @@
 
 int PROXY_PORT;
 
-extern pthread_mutex_t cache_lock;
-
 int listen_on(void){
     int fd = socket(AF_INET, SOCK_STREAM, 0); //IPV4, TCP, автоматический выбор протокола TCP.
     if (fd < 0) {
@@ -116,17 +114,11 @@ int connect_origin(struct HttpTarget *target){
     return fd;
 }
 
-void forward_request(int client, struct HttpTarget *target){
-    struct CacheEntry *entry = cache_find(target);
-    if (entry != NULL) {
-        send_all(client, entry->data, entry->size);
-        return;
-    }
-
+bool download_response(struct CacheEntry *entry){
+    struct HttpTarget *target = &entry->target;
     int origin = connect_origin(target);
     if (origin < 0) {
-        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Could not connect to origin\n");
-        return;
+        return false;
     }
 
     char request[HTTP_HEAD_LIMIT + HOST_LIMIT + 64];
@@ -138,43 +130,68 @@ void forward_request(int client, struct HttpTarget *target){
 
     if (length <= 0 || !send_all(origin, request, length)) {
         close(origin);
-        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Could not send request to origin\n");
-        return;
+        return false;
     }
 
     char buffer[4096];
-    struct CacheEntry response = {.target = *target};
-    bool save = true;
-    bool started = false;
+    bool received = false;
     ssize_t count;
 
     while ((count = recv(origin, buffer, sizeof(buffer), 0)) > 0) {
-        started = true;
-        if (!send_all(client, buffer, count)) {
+        if (!cache_append(entry, buffer, count)) {
             break;
         }
-
-        if (save && !cache_append(&response, buffer, count)) {
-            free(response.data);
-            response.data = NULL;
-            save = false;
-        }
+        received = true;
     }
 
     close(origin);
+    return count == 0 && received;
+}
 
-    if (count == 0 && started && save) {
-        cache_store(&response);
+void *load_response(void *argument){
+    struct CacheEntry *entry = argument;
+    bool success = download_response(entry);
+
+    cache_finish(entry, success);
+    cache_release(entry);
+    return NULL;
+}
+
+void forward_request(int client, struct HttpTarget *target){
+    bool created_now;
+    struct CacheEntry *entry = cache_acquire(target, &created_now);
+    if (entry == NULL) {
+        send_reply(client, SERVICE_UNAVAILABLE, "Service Unavailable",
+                   "Could not allocate cache entry\n");
         return;
     }
 
-    free(response.data);
+    if (created_now) {
+        bool started = start_thread(load_response, entry);
 
-    if (!started) {
-        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Origin sent no response\n");
+        if (!started) {
+            cache_finish(entry, false);
+            cache_release(entry);
+        }
     }
-}
 
+    char buffer[4096];
+    size_t sent = 0;
+    ssize_t count;
+
+    while ((count = cache_read(entry, sent, buffer, sizeof(buffer))) > 0) {
+        if (!send_all(client, buffer, count)) {
+            break;
+        }
+        sent += count;
+    }
+
+    if (count < 0 && sent == 0) {
+        send_reply(client, BAD_GATEWAY, "Bad Gateway", "Could not load origin response\n");
+    }
+
+    cache_release(entry);
+}
 void send_parsed_reply(int fd, char *head){
     struct HttpTarget target;
     int status = http_parse_request(head, &target);
@@ -215,8 +232,8 @@ void *handle_client(void *argument){
 
 int main(void){
 
-    if (pthread_mutex_init(&cache_lock, NULL) != 0) {
-        fprintf(stderr, "Could not initialize cache mutex\n");
+    if (cache_init() != 0) {
+        fprintf(stderr, "Could not initialize cache\n");
         return EXIT_FAILURE;
     }
 
