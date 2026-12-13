@@ -1,6 +1,6 @@
 /proxy
 proxy
-Makefile
+
 README.md
 test_proxy.py
 test_cache.py
