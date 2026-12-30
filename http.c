@@ -2,7 +2,7 @@
 #include "statuscode.h"
 
 #include <errno.h>
-#include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -161,4 +161,32 @@ int http_parse_request(char *buffer, struct HttpTarget *target){
     }
     
     return 0;
+}
+
+bool http_response_complete(char *data, size_t size){
+    if (size == 0) {
+        return false;
+    }
+
+    char head[HTTP_HEAD_LIMIT + 1];
+    size_t n = size < HTTP_HEAD_LIMIT ? size : HTTP_HEAD_LIMIT;
+    memcpy(head, data, n);
+    head[n] = '\0';
+
+    char *end = strstr(head, "\r\n\r\n");
+    if (end == NULL) {
+        return false;
+    }
+
+    size_t body_size = size - (end - head) - 4;
+    for (char *line = head; line < end; line = strstr(line, "\r\n") + 2) {
+        if (strncasecmp(line, "Content-Length:", 15) == 0) {
+            char *number = line + 15;
+            char *tail;
+            unsigned long length = strtoul(number, &tail, 10);
+            return tail != number && length == body_size;
+        }
+    }
+
+    return true;
 }

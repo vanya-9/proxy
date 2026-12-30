@@ -134,18 +134,16 @@ bool download_response(struct CacheEntry *entry){
     }
 
     char buffer[4096];
-    bool received = false;
     ssize_t count;
 
     while ((count = recv(origin, buffer, sizeof(buffer), 0)) > 0) {
         if (!cache_append(entry, buffer, count)) {
             break;
         }
-        received = true;
     }
 
     close(origin);
-    return count == 0 && received;
+    return count == 0 && http_response_complete(entry->data, entry->size);
 }
 
 void *load_response(void *argument){
@@ -230,7 +228,7 @@ void *handle_client(void *argument){
     return NULL;
 }
 
-int main(void){
+int main(){
 
     if (cache_init() != 0) {
         fprintf(stderr, "Could not initialize cache\n");
