@@ -10,10 +10,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <pthread.h>
 
 #define LISTEN_BACKLOG 16
+#define READ_TIMEOUT 5
 
 int PROXY_PORT;
 
@@ -118,6 +120,12 @@ bool download_response(struct CacheEntry *entry){
     struct HttpTarget *target = &entry->target;
     int origin = connect_origin(target);
     if (origin < 0) {
+        return false;
+    }
+
+    struct timeval timeout = {.tv_sec = READ_TIMEOUT};
+    if (setsockopt(origin, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0) {
+        close(origin);
         return false;
     }
 
